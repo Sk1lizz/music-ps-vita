@@ -3,12 +3,14 @@
 #include <string>
 #include <vector>
 
-// Metadata read from audio files. Title/artist/album are UTF-8.
+// Metadata read from audio files. Strings are UTF-8.
 struct TrackMeta {
     std::string title;
     std::string artist;
     std::string album;
-    std::vector<unsigned char> cover;   // embedded picture (JPEG/PNG)
+    std::string genre;
+    int trackNo = 0; // 0 = unknown
+    std::vector<unsigned char> cover; // embedded picture (JPEG/PNG)
 
     bool hasCover() const { return !cover.empty(); }
 };
