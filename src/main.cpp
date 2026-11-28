@@ -5,6 +5,10 @@
 #include <SDL2/SDL_image.h>
 #include <SDL2/SDL_ttf.h>
 
+#ifdef __VITA__
+#include <psp2/appmgr.h>
+#endif
+
 #include <sys/stat.h>
 
 #include <algorithm>
@@ -561,6 +565,12 @@ static void handleEvents(App& a) {
 
 // ------------------------------------------------------------------ init
 
+#ifdef __VITA__
+// When the BGM port is held, the system keeps the process running while the
+// screen is off or the app is suspended (PS button) — background playback.
+static bool g_bgmHeld = false;
+#endif
+
 static bool initApp(App& a, int argc, char** argv) {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK |
                  SDL_INIT_GAMECONTROLLER | SDL_INIT_TIMER) != 0) {
@@ -568,6 +578,13 @@ static bool initApp(App& a, int argc, char** argv) {
         return false;
     }
     SDL_DisableScreenSaver();
+
+#ifdef __VITA__
+    // SoLoud's Vita backend outputs to the BGM port; acquiring it keeps the
+    // process alive in the background (like the system music player).
+    if (sceAppMgrAcquireBgmPort() >= 0) g_bgmHeld = true;
+    else SDL_Log("Warning: failed to acquire the BGM port");
+#endif
 
     Uint32 winFlags = SDL_WINDOW_SHOWN;
 #ifndef __VITA__
@@ -697,6 +714,12 @@ static void render(App& a) {
 }
 
 static void shutdownApp(App& a) {
+#ifdef __VITA__
+    if (g_bgmHeld) {
+        sceAppMgrReleaseBgmPort();
+        g_bgmHeld = false;
+    }
+#endif
     a.thumbs.clear();
     if (a.coverMem) SDL_DestroyTexture(a.coverMem);
     a.player.shutdown();

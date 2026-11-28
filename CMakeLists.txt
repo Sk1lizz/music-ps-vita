@@ -60,6 +60,7 @@ if(CMAKE_CROSSCOMPILING)
     SceAudio_stub
     SceKernelThreadMgr_stub
     SceCommonDialog_stub
+    SceAppMgr_stub
     pthread
   )
 
