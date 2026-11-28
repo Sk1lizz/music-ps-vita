@@ -14,8 +14,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_executable(vita_music_player
   src/main.cpp
   src/player.cpp
-  src/browser.cpp
+  src/library.cpp
+  src/playlists.cpp
   src/tags.cpp
+  src/ui.cpp
+  src/screens.cpp
+  src/ime.cpp
 )
 
 target_include_directories(vita_music_player PRIVATE src)
@@ -55,6 +59,7 @@ if(CMAKE_CROSSCOMPILING)
     soloud
     SceAudio_stub
     SceKernelThreadMgr_stub
+    SceCommonDialog_stub
     pthread
   )
 

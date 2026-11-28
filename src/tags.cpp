@@ -134,6 +134,63 @@ std::string decodeText(const unsigned char* p, size_t n) {
     }
 }
 
+// -------------------------------------------------------------- ID3 genres
+
+static const char* genreTable[] = {
+    "Blues","Classic Rock","Country","Dance","Disco","Funk","Grunge",
+    "Hip-Hop","Jazz","Metal","New Age","Oldies","Other","Pop","R&B","Rap",
+    "Reggae","Rock","Techno","Industrial","Alternative","Ska","Death Metal",
+    "Pranks","Soundtrack","Euro-Techno","Ambient","Trip-Hop","Vocal",
+    "Jazz+Funk","Fusion","Trance","Classical","Instrumental","Acid","House",
+    "Game","Sound Clip","Gospel","Noise","Alt Rock","Bass","Soul","Punk",
+    "Space","Meditative","Instrumental Pop","Instrumental Rock","Ethnic",
+    "Gothic","Darkwave","Techno-Industrial","Electronic","Pop-Folk",
+    "Eurodance","Dream","Southern Rock","Comedy","Cult","Gangsta Rap",
+    "Top 40","Christian Rap","Pop/Funk","Jungle","Native American","Cabaret",
+    "New Wave","Psychedelic","Rave","Showtunes","Trailer","Lo-Fi","Tribal",
+    "Acid Punk","Acid Jazz","Polka","Retro","Musical","Rock & Roll",
+    "Hard Rock","Folk","Folk-Rock","National Folk","Swing","Fast-Fusion",
+    "Bebop","Latin","Revival","Celtic","Bluegrass","Avantgarde","Gothic Rock",
+    "Progressive Rock","Psychedelic Rock","Symphonic Rock","Slow Rock",
+    "Big Band","Chorus","Easy Listening","Acoustic","Humour","Speech",
+    "Chanson","Opera","Chamber Music","Sonata","Symphony","Booty Bass",
+    "Primus","Porn Groove","Satire","Slow Jam","Club","Tango","Samba",
+    "Folklore","Ballad","Power Ballad","Rhythmic Soul","Freestyle","Duet",
+    "Punk Rock","Drum Solo","A Cappella","Euro-House","Dance Hall","Goa",
+    "Drum & Bass","Club-House","Hardcore","Terror","Indie","BritPop",
+    "Negerpunk","Polsk Punk","Beat","Christian Gangsta Rap","Heavy Metal",
+    "Black Metal","Crossover","Contemporary Christian","Christian Rock",
+    "Merengue","Salsa","Thrash Metal","Anime","JPop","Synthpop"
+};
+
+static std::string parseGenre(const std::string& raw) {
+    std::string s = trim(raw);
+    if (s.empty()) return "";
+    if (s[0] == '(') {
+        size_t close = s.find(')');
+        if (close != std::string::npos) {
+            int n = atoi(s.substr(1, close - 1).c_str());
+            std::string rest = trim(s.substr(close + 1));
+            if (n >= 0 && n < 148) return genreTable[n];
+            if (!rest.empty()) return rest;
+            return "";
+        }
+    }
+    // pure number?
+    bool digits = !s.empty();
+    for (char c : s) if (c < '0' || c > '9') { digits = false; break; }
+    if (digits) {
+        int n = atoi(s.c_str());
+        if (n >= 0 && n < 148) return genreTable[n];
+    }
+    return s;
+}
+
+static int parseTrackNo(const std::string& raw) {
+    int n = atoi(trim(raw).c_str());
+    return n > 0 ? n : 0;
+}
+
 // -------------------------------------------------------------------- ID3v2
 
 bool parseId3v2(const std::string& path, TrackMeta& meta) {
@@ -179,6 +236,10 @@ bool parseId3v2(const std::string& path, TrackMeta& meta) {
             meta.artist = trim(decodeText(tag.data() + dataOff, fsize));
         else if (std::strcmp(id, "TALB") == 0 && meta.album.empty())
             meta.album = trim(decodeText(tag.data() + dataOff, fsize));
+        else if (std::strcmp(id, "TCON") == 0 && meta.genre.empty())
+            meta.genre = parseGenre(decodeText(tag.data() + dataOff, fsize));
+        else if (std::strcmp(id, "TRCK") == 0 && meta.trackNo == 0)
+            meta.trackNo = parseTrackNo(decodeText(tag.data() + dataOff, fsize));
         else if (std::strcmp(id, "APIC") == 0 && meta.cover.empty()) {
             const unsigned char* d = tag.data() + dataOff;
             size_t n = fsize;
@@ -224,6 +285,10 @@ void parseId3v1(const std::string& path, TrackMeta& meta) {
     if (meta.title.empty()) meta.title = trim(readField(3, 30));
     if (meta.artist.empty()) meta.artist = trim(readField(33, 30));
     if (meta.album.empty()) meta.album = trim(readField(63, 30));
+    if (meta.genre.empty()) {
+        unsigned g = tail[127];
+        if (g < 148) meta.genre = genreTable[g];
+    }
 }
 
 // --------------------------------------------------------- Vorbis comments
@@ -239,7 +304,8 @@ void parseVorbisComments(const std::string& path, TrackMeta& meta) {
             if (std::memcmp(buf.data() + i, key, klen) == 0) {
                 size_t j = i + klen;
                 while (j < buf.size() && buf[j] >= 0x20) ++j;
-                target = std::string(reinterpret_cast<const char*>(buf.data() + i + klen), j - (i + klen));
+                target = std::string(reinterpret_cast<const char*>(buf.data() + i + klen),
+                                     j - (i + klen));
                 break;
             }
         }
@@ -247,6 +313,12 @@ void parseVorbisComments(const std::string& path, TrackMeta& meta) {
     scan("TITLE=", meta.title);
     scan("ARTIST=", meta.artist);
     scan("ALBUM=", meta.album);
+    scan("GENRE=", meta.genre);
+    if (meta.trackNo == 0) {
+        std::string tn;
+        scan("TRACKNUMBER=", tn);
+        meta.trackNo = parseTrackNo(tn);
+    }
 }
 
 } // namespace
