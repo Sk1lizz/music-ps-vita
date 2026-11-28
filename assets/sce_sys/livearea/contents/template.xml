@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<livearea style="a1" format-ver="01.00">
+	<livearea-background>
+		<image>bg.png</image>
+	</livearea-background>
+	<gate>
+		<startup-image>startup.png</startup-image>
+	</gate>
+	<frame id="frame1">
+		<liveitem>
+			<text val="Vita Music">str1</text>
+			<text val="Music player for PS Vita">str2</text>
+		</liveitem>
+	</frame>
+</livearea>
