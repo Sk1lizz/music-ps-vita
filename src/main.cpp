@@ -1,13 +1,9 @@
-// Vita Music — audio player for PS Vita (homebrew).
+// Vita Music — Apple Music-style audio player for PS Vita (homebrew).
 // SDL2 UI + SoLoud audio (Vita) / SDL2_mixer (desktop testing).
 
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_image.h>
 #include <SDL2/SDL_ttf.h>
-
-#include "browser.h"
-#include "player.h"
-#include "tags.h"
 
 #include <sys/stat.h>
 
@@ -15,170 +11,44 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <random>
 #include <string>
 #include <vector>
 
-// --------------------------------------------------------------- constants
+#include "app.h"
+#include "ime.h"
+#include "screens.h"
+#include "tags.h"
+#include "ui.h"
 
-static const int W = 960, H = 544;
-static const int LIST_TOP = 64;
-static const int BAR_TOP = 460;   // now-playing bar
-static const int ROW_H = 32;
+// -------------------------------------------------------------------- rng
 
-static const SDL_Color BG = {22, 24, 30, 255};
-static const SDL_Color PANEL = {16, 18, 22, 255};
-static const SDL_Color SEL_BG = {56, 62, 76, 255};
-static const SDL_Color ACCENT = {255, 140, 66, 255};
-static const SDL_Color TEXT = {232, 234, 238, 255};
-static const SDL_Color DIM = {140, 146, 156, 255};
-static const SDL_Color TRACK = {48, 52, 62, 255};
-
-// touch zones of the now-playing bar
-static const SDL_Rect ZONE_PREV = {884, 462, 32, 24};
-static const SDL_Rect ZONE_PLAY = {920, 462, 32, 24};
-static const SDL_Rect ZONE_NEXT = {884, 490, 32, 24};
-static const SDL_Rect ZONE_STOP = {920, 490, 32, 24};
-static const SDL_Rect ZONE_PROGRESS = {92, 508, 780, 26};
-static const SDL_Rect BAR_PROGRESS = {92, 518, 780, 6};
-
-// ------------------------------------------------------------------- cache
-
-struct RowTex {
-    int index = -1;
-    bool selected = false;
-    SDL_Texture* tex = nullptr;
-};
-
-static const int TEX_CACHE_SLOTS = 48;
-
-struct RowCache {
-    int next = 0;
-    RowTex slots[TEX_CACHE_SLOTS];
-
-    SDL_Texture* find(int index, bool sel) const {
-        for (int i = 0; i < TEX_CACHE_SLOTS; ++i)
-            if (slots[i].tex && slots[i].index == index && slots[i].selected == sel)
-                return slots[i].tex;
-        return nullptr;
-    }
-    void insert(int index, bool sel, SDL_Texture* tex) {
-        int s = next;
-        next = (next + 1) % TEX_CACHE_SLOTS;
-        if (slots[s].tex) SDL_DestroyTexture(slots[s].tex);
-        slots[s].index = index;
-        slots[s].selected = sel;
-        slots[s].tex = tex;
-    }
-    void clear() {
-        for (int i = 0; i < TEX_CACHE_SLOTS; ++i) {
-            if (slots[i].tex) {
-                SDL_DestroyTexture(slots[i].tex);
-                slots[i].tex = nullptr;
-                slots[i].index = -1;
-            }
-        }
-    }
-};
-
-// --------------------------------------------------------------------- app
-
-struct App {
-    SDL_Window* win = nullptr;
-    SDL_Renderer* ren = nullptr;
-    TTF_Font* fontSmall = nullptr; // 16
-    TTF_Font* font = nullptr;      // 21
-    TTF_Font* fontBold = nullptr;  // 23
-
-    Player player;
-    Browser browser;
-
-    std::vector<std::string> playlist;
-    int playlistIndex = -1;
-    std::string currentPath;
-    TrackMeta meta;
-    SDL_Texture* coverTex = nullptr;
-
-    RowCache rowCache;
-    int listScroll = 0;
-    bool listDirty = true;
-    bool barDirty = true;
-    bool quitting = false;
-
-    // held-key auto-repeat (D-pad up/down)
-    int heldDir = 0;
-    Uint32 heldStart = 0;
-    bool heldRepeated = false;
-
-    // progress bar dragging
-    bool seeking = false;
-};
-
-enum class Action {
-    None, Up, Down, Left, Right, Activate, Back, PlayPause, Stop,
-    Next, Prev, Repeat, Quit
-};
-
-// ------------------------------------------------------------ text helpers
-
-static SDL_Texture* makeText(SDL_Renderer* ren, TTF_Font* font,
-                             const std::string& s, SDL_Color c) {
-    SDL_Surface* surf = TTF_RenderUTF8_Blended(font, s.c_str(), c);
-    if (!surf) return nullptr;
-    SDL_Texture* tex = SDL_CreateTextureFromSurface(ren, surf);
-    SDL_FreeSurface(surf);
-    return tex;
+static std::mt19937& rng() {
+    static std::mt19937 r((unsigned)std::time(nullptr) ^ 0x9e3779b9u);
+    return r;
 }
 
-static int textWidth(TTF_Font* font, const std::string& s) {
-    int w = 0;
-    TTF_SizeUTF8(font, s.c_str(), &w, nullptr);
-    return w > 0 ? w : 0;
-}
-
-static std::string truncateText(TTF_Font* font, const std::string& s, int maxW) {
-    if (textWidth(font, s) <= maxW) return s;
-    std::string t = s;
-    while (t.size() > 1) {
-        t.pop_back();
-        if (textWidth(font, t + "…") <= maxW) return t + "…";
-    }
-    return "…";
-}
-
-static void drawText(SDL_Renderer* ren, TTF_Font* font, const std::string& s,
-                     int x, int y, SDL_Color c) {
-    SDL_Texture* t = makeText(ren, font, s, c);
-    if (!t) return;
-    int w, h;
-    SDL_QueryTexture(t, nullptr, nullptr, &w, &h);
-    SDL_Rect r = {x, y, w, h};
-    SDL_RenderCopy(ren, t, nullptr, &r);
-    SDL_DestroyTexture(t);
-}
-
-static void drawTextCentered(SDL_Renderer* ren, TTF_Font* font,
-                             const std::string& s, int cx, int cy, SDL_Color c) {
-    SDL_Texture* t = makeText(ren, font, s, c);
-    if (!t) return;
-    int w, h;
-    SDL_QueryTexture(t, nullptr, nullptr, &w, &h);
-    SDL_Rect r = {cx - w / 2, cy - h / 2, w, h};
-    SDL_RenderCopy(ren, t, nullptr, &r);
-    SDL_DestroyTexture(t);
-}
-
-static std::string fmtTime(double sec) {
-    int s = (int)sec;
-    char buf[32];
-    std::snprintf(buf, sizeof buf, "%d:%02d", s / 60, s % 60);
-    return buf;
-}
-
-// ---------------------------------------------------------------- file utils
+// -------------------------------------------------------------- dir utils
 
 static bool dirExists(const std::string& p) {
     struct stat st;
     return stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static void ensureDir(const std::string& p) {
+    if (p.empty() || p == "/" || p == ".") return;
+    // create every path component, ignoring errors (may already exist)
+    std::string acc;
+    size_t i = 0;
+    while (i < p.size()) {
+        size_t slash = p.find('/', i);
+        std::string part = p.substr(i, slash == std::string::npos ? std::string::npos : slash - i);
+        acc += (acc.empty() ? "" : "/") + part;
+        if (!part.empty() && part != ".") mkdir(acc.c_str(), 0777);
+        if (slash == std::string::npos) break;
+        i = slash + 1;
+    }
 }
 
 static std::string assetDir() {
@@ -191,112 +61,212 @@ static std::string assetDir() {
     return "assets/";
 }
 
-static bool isM3u(const std::string& path) {
-    std::string ext = path.substr(path.find_last_of('.') + 1);
-    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-    return ext == "m3u" || ext == "m3u8";
+// -------------------------------------------------------------- app state
+
+std::string App::prefDir() const {
+    char* p = SDL_GetPrefPath("sk1lizz", "VitaMusic");
+    std::string s = p ? p : ".";
+    if (p) SDL_free(p);
+    return s;
 }
 
-static std::string findCoverFile(const std::string& audioPath) {
-    static const char* names[] = {"cover.jpg", "cover.png", "cover.jpeg",
-                                  "folder.jpg", "front.jpg", "front.png"};
-    std::string dir = audioPath.substr(0, audioPath.find_last_of('/'));
-    for (const char* n : names) {
-        std::string p = dir + "/" + n;
-        FILE* f = std::fopen(p.c_str(), "rb");
-        if (f) {
-            std::fclose(f);
-            return p;
+void App::openScreen(ScreenId id, bool pushBack) {
+    miniFocus = false;
+    if (pushBack && screen != id) backStack.push_back(screen);
+    if (screen != id) {
+        screensGet(screen)->leave(*this);
+        screen = id;
+        screensGet(id)->enter(*this);
+    }
+}
+
+void App::goBack() {
+    while (!backStack.empty() && backStack.back() == screen) backStack.pop_back();
+    if (backStack.empty()) return;
+    ScreenId id = backStack.back();
+    backStack.pop_back();
+    openScreen(id, false);
+}
+
+void App::startQueue(const std::vector<std::string>& paths, int startIdx, bool shuf) {
+    if (paths.empty()) return;
+    baseQueue = paths;
+    shuffle = shuf;
+    queue = baseQueue;
+    if (shuf) std::shuffle(queue.begin(), queue.end(), rng());
+
+    startIdx = std::max(0, std::min(startIdx, (int)paths.size() - 1));
+    if (shuf) {
+        queuePos = -1;
+        const std::string& want = baseQueue[startIdx];
+        for (size_t i = 0; i < queue.size(); ++i)
+            if (queue[i] == want) {
+                queuePos = (int)i;
+                break;
+            }
+        if (queuePos < 0) queuePos = 0;
+    } else {
+        queuePos = startIdx;
+    }
+    playAt(queuePos);
+}
+
+void App::playAt(int idx) {
+    if (idx < 0 || idx >= (int)queue.size()) return;
+    queuePos = idx;
+    currentPath = queue[idx];
+    if (!player.load(currentPath)) return;
+
+    const LibraryTrack* t = library.findByPath(currentPath);
+    if (t) {
+        currentMeta = *t;
+    } else {
+        TrackMeta m = readTrackMeta(currentPath);
+        currentMeta = LibraryTrack(currentPath, m.title, m.artist, m.album,
+                                   m.genre, m.trackNo);
+    }
+    loadCoverForCurrent();
+}
+
+void App::nextTrack() {
+    if (queue.empty()) return;
+    playAt((queuePos + 1) % (int)queue.size());
+}
+
+void App::prevTrack() {
+    if (queue.empty()) return;
+    if (queuePos < 0) playAt(0);
+    else playAt((queuePos - 1 + (int)queue.size()) % (int)queue.size());
+}
+
+void App::toggleShuffle() {
+    if (queue.empty()) {
+        startQueue(library.allTracksInOrder(), 0, true);
+        return;
+    }
+    shuffle = !shuffle;
+    std::string cur = currentPath;
+    queue = baseQueue;
+    if (shuffle) std::shuffle(queue.begin(), queue.end(), rng());
+    queuePos = -1;
+    for (size_t i = 0; i < queue.size(); ++i)
+        if (queue[i] == cur) {
+            queuePos = (int)i;
+            break;
+        }
+}
+
+void App::loadCoverForCurrent() {
+    currentCoverPath.clear();
+    if (coverMem) {
+        SDL_DestroyTexture(coverMem);
+        coverMem = nullptr;
+    }
+    const LibraryTrack* t = library.findByPath(currentPath);
+    if (t) {
+        for (size_t i = 0; i < library.tracks.size(); ++i) {
+            if (library.tracks[i].path == t->path) {
+                int aid = library.albumForTrack((int)i);
+                if (aid >= 0 && !library.albums[aid].coverPath.empty())
+                    currentCoverPath = library.albums[aid].coverPath;
+                break;
+            }
         }
     }
-    std::string base = audioPath.substr(0, audioPath.find_last_of('.'));
-    for (const char* ext : {".jpg", ".png", ".jpeg"}) {
-        std::string p = base + ext;
-        FILE* f = std::fopen(p.c_str(), "rb");
-        if (f) {
-            std::fclose(f);
-            return p;
+    if (currentCoverPath.empty()) currentCoverPath = uiFindCoverFile(currentPath);
+    if (currentCoverPath.empty()) {
+        TrackMeta m = readTrackMeta(currentPath);
+        if (m.hasCover()) {
+            SDL_RWops* rw = SDL_RWFromConstMem(m.cover.data(), (int)m.cover.size());
+            if (rw) coverMem = IMG_LoadTexture_RW(ren, rw, 1);
         }
     }
-    return "";
 }
 
-// ----------------------------------------------------------------- playback
+// ------------------------------------------------------------ text input
 
-static void loadCover(App& a) {
-    if (a.coverTex) {
-        SDL_DestroyTexture(a.coverTex);
-        a.coverTex = nullptr;
+void executeTextResult(App& a, TextAction act, const std::string& val);
+
+void requestText(App& a) {
+#ifdef __VITA__
+    std::string out;
+    if (vitaShowTextInput(a.textTitle, a.textBuf, out)) {
+        TextAction act = a.textAction;
+        a.textAction = TextAction::None;
+        executeTextResult(a, act, out);
     }
-    if (a.meta.hasCover()) {
-        SDL_RWops* rw = SDL_RWFromConstMem(a.meta.cover.data(), (int)a.meta.cover.size());
-        if (rw) a.coverTex = IMG_LoadTexture_RW(a.ren, rw, 1);
-        if (a.coverTex) return;
-    }
-    std::string cf = findCoverFile(a.currentPath);
-    if (!cf.empty()) a.coverTex = IMG_LoadTexture(a.ren, cf.c_str());
+    a.textAction = TextAction::None;
+#else
+    a.textInput = true;
+    SDL_StartTextInput();
+#endif
 }
 
-static void playFile(App& a, const std::string& path) {
-    if (!a.player.load(path)) return;
-    a.currentPath = path;
-    a.meta = readTrackMeta(path);
-    loadCover(a);
-    a.barDirty = true;
-
-    for (size_t i = 0; i < a.playlist.size(); ++i) {
-        if (a.playlist[i] == path) {
-            a.playlistIndex = (int)i;
-            return;
+void executeTextResult(App& a, TextAction act, const std::string& val) {
+    switch (act) {
+        case TextAction::NewPlaylist: {
+            Playlist* p = a.playlists.create(val);
+            if (p) {
+                for (size_t i = 0; i < a.playlists.all().size(); ++i)
+                    if (a.playlists.all()[i].id == p->id) {
+                        a.currentPlaylist = (int)i;
+                        break;
+                    }
+                a.openScreen(ScreenId::Playlist, true);
+            }
+            break;
         }
-    }
-    a.playlist.push_back(path);
-    a.playlistIndex = (int)a.playlist.size() - 1;
-}
-
-static void playM3u(App& a, const std::string& path) {
-    FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) return;
-    a.playlist.clear();
-    a.playlistIndex = -1;
-    std::string dir = path.substr(0, path.find_last_of('/'));
-    char line[1024];
-    while (std::fgets(line, sizeof line, f)) {
-        std::string s = line;
-        while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' '))
-            s.pop_back();
-        if (s.empty() || s[0] == '#') continue;
-        if (s[0] != '/' && s.find(":/") == std::string::npos) s = dir + "/" + s;
-        a.playlist.push_back(s);
-    }
-    std::fclose(f);
-    if (!a.playlist.empty()) playFile(a, a.playlist[0]);
-}
-
-static void nextTrack(App& a, bool wrap) {
-    if (a.playlist.empty()) return;
-    int n = (int)a.playlist.size();
-    int ni = (a.playlistIndex < 0) ? 0 : a.playlistIndex + 1;
-    if (ni >= n) {
-        if (!wrap) {
-            a.player.stop();
-            a.currentPath.clear();
-            a.barDirty = true;
-            return;
+        case TextAction::NewPlaylistAdd: {
+            Playlist* p = a.playlists.create(val);
+            if (p)
+                for (const std::string& t : a.pendingAdd)
+                    a.playlists.addTrack(*p, t);
+            a.pendingAdd.clear();
+            break;
         }
-        ni = 0;
+        case TextAction::RenamePlaylist: {
+            int i = a.currentPlaylist;
+            if (i >= 0 && i < (int)a.playlists.all().size())
+                a.playlists.rename(a.playlists.all()[i], val);
+            break;
+        }
+        default:
+            break;
     }
-    playFile(a, a.playlist[ni]);
 }
 
-static void prevTrack(App& a) {
-    if (a.playlist.empty() || a.playlistIndex < 0) return;
-    int ni = a.playlistIndex - 1;
-    if (ni < 0) ni = (int)a.playlist.size() - 1;
-    playFile(a, a.playlist[ni]);
+// ---------------------------------------------------------------- dialogs
+
+static void chooseConfirm(App& a) {
+    int n = (int)a.playlists.all().size();
+    if (a.chooseIndex < n) {
+        Playlist& p = a.playlists.all()[a.chooseIndex];
+        for (const std::string& t : a.pendingAdd) a.playlists.addTrack(p, t);
+        a.chooseOpen = false;
+        a.pendingAdd.clear();
+    } else if (a.chooseIndex == n) {
+        a.chooseOpen = false;
+        a.textTitle = "Название плейлиста";
+        a.textBuf.clear();
+        a.textAction = TextAction::NewPlaylistAdd;
+        requestText(a);
+    } else {
+        a.chooseOpen = false;
+        a.pendingAdd.clear();
+    }
 }
 
-// -------------------------------------------------------------------- input
+static void confirmResult(App& a, bool yes) {
+    a.confirmOpen = false;
+    if (!yes) return;
+    int i = a.currentPlaylist;
+    if (i >= 0 && i < (int)a.playlists.all().size())
+        a.playlists.remove(a.playlists.all()[i].id);
+    a.currentPlaylist = -1;
+    a.openScreen(ScreenId::Playlists, false);
+}
+
+// ------------------------------------------------------------------ input
 
 static Action mapControllerButton(Uint8 b) {
     switch (b) {
@@ -304,14 +274,14 @@ static Action mapControllerButton(Uint8 b) {
         case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return Action::Down;
         case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return Action::Left;
         case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return Action::Right;
-        case SDL_CONTROLLER_BUTTON_A: return Action::Activate;    // Cross
-        case SDL_CONTROLLER_BUTTON_B: return Action::Back;        // Circle
-        case SDL_CONTROLLER_BUTTON_X: return Action::Stop;        // Square
-        case SDL_CONTROLLER_BUTTON_Y: return Action::PlayPause;   // Triangle
-        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return Action::Prev;
-        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return Action::Next;
-        case SDL_CONTROLLER_BUTTON_BACK: return Action::Repeat;   // Select
-        case SDL_CONTROLLER_BUTTON_START: return Action::Quit;    // Start
+        case SDL_CONTROLLER_BUTTON_A: return Action::Cross;
+        case SDL_CONTROLLER_BUTTON_B: return Action::Circle;
+        case SDL_CONTROLLER_BUTTON_X: return Action::Square;
+        case SDL_CONTROLLER_BUTTON_Y: return Action::Triangle;
+        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return Action::L;
+        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return Action::R;
+        case SDL_CONTROLLER_BUTTON_BACK: return Action::Select;
+        case SDL_CONTROLLER_BUTTON_START: return Action::Start;
         default: return Action::None;
     }
 }
@@ -323,132 +293,178 @@ static Action mapKey(SDL_Keycode k) {
         case SDLK_LEFT: return Action::Left;
         case SDLK_RIGHT: return Action::Right;
         case SDLK_RETURN:
-        case SDLK_KP_ENTER: return Action::Activate;
-        case SDLK_BACKSPACE: return Action::Back;
-        case SDLK_SPACE: return Action::PlayPause;
-        case SDLK_s: return Action::Stop;
-        case SDLK_n: return Action::Next;
-        case SDLK_p: return Action::Prev;
-        case SDLK_r: return Action::Repeat;
+        case SDLK_KP_ENTER: return Action::Cross;
+        case SDLK_BACKSPACE: return Action::Circle;
+        case SDLK_s: return Action::Square;
+        case SDLK_t: return Action::Triangle;
+        case SDLK_n: return Action::R;
+        case SDLK_p: return Action::L;
+        case SDLK_f: return Action::Select;
+        case SDLK_o: return Action::Start;
         case SDLK_ESCAPE: return Action::Quit;
         default: return Action::None;
     }
 }
 
-static void activateSelection(App& a) {
-    const Entry* e = a.browser.selected();
-    if (!e) return;
-    if (e->isDir) {
-        if (e->name == "..") {
-            if (a.browser.goUp()) a.listDirty = true;
-        } else if (a.browser.enterSelectedDir()) {
-            a.listDirty = true;
+static void doAction(App& a, Action act) {
+    if (a.chooseOpen) {
+        int n = (int)a.playlists.all().size();
+        if (act == Action::Down && a.chooseIndex < n + 1) a.chooseIndex++;
+        else if (act == Action::Up && a.chooseIndex > 0) a.chooseIndex--;
+        else if (act == Action::Cross) chooseConfirm(a);
+        else if (act == Action::Circle) {
+            a.chooseOpen = false;
+            a.pendingAdd.clear();
         }
-    } else {
-        if (isM3u(e->path)) playM3u(a, e->path);
-        else playFile(a, e->path);
-        a.barDirty = true;
+        return;
     }
-}
+    if (a.confirmOpen) {
+        if (act == Action::Left || act == Action::Right || act == Action::Up ||
+            act == Action::Down) {
+            a.confirmYesFocus = !a.confirmYesFocus;
+        } else if (act == Action::Cross) {
+            confirmResult(a, a.confirmYesFocus);
+        } else if (act == Action::Circle) {
+            a.confirmOpen = false;
+        }
+        return;
+    }
+    if (a.textInput) return; // desktop typing consumes the rest
 
-static void performAction(App& a, Action act) {
-    bool trackLoaded = a.player.loaded();
     switch (act) {
-        case Action::Up:
-            if (trackLoaded) a.player.setVolume(a.player.volume() + 0.05f);
-            else { a.browser.move(-1); a.listDirty = true; }
-            a.barDirty = true;
-            break;
-        case Action::Down:
-            if (trackLoaded) a.player.setVolume(a.player.volume() - 0.05f);
-            else { a.browser.move(1); a.listDirty = true; }
-            a.barDirty = true;
-            break;
-        case Action::Left: a.player.seekRelative(-5.0); a.barDirty = true; break;
-        case Action::Right: a.player.seekRelative(5.0); a.barDirty = true; break;
-        case Action::Activate: activateSelection(a); break;
-        case Action::Back:
-            if (a.browser.goUp()) a.listDirty = true;
-            break;
-        case Action::PlayPause: a.player.togglePause(); a.barDirty = true; break;
-        case Action::Stop:
-            a.player.stop();
-            a.currentPath.clear();
-            if (a.coverTex) {
-                SDL_DestroyTexture(a.coverTex);
-                a.coverTex = nullptr;
+        case Action::L: a.prevTrack(); return;
+        case Action::R: a.nextTrack(); return;
+        case Action::Select: a.toggleShuffle(); return;
+        case Action::Start:
+            if (a.screen == ScreenId::FullPlayer) {
+                a.openScreen(a.prevScreen, false);
+            } else if (a.screen != ScreenId::Scan) {
+                a.prevScreen = a.screen;
+                a.openScreen(ScreenId::FullPlayer, false);
             }
-            a.barDirty = true;
+            return;
+        case Action::Triangle:
+            if (a.screen == ScreenId::Library) a.openScreen(ScreenId::Playlists, false);
+            else if (a.screen == ScreenId::Playlists) a.openScreen(ScreenId::Library, false);
+            return;
+        case Action::Quit: a.quitting = true; return;
+        default: break;
+    }
+
+    if (a.miniFocus) {
+        switch (act) {
+            case Action::Up: a.miniFocus = false; break;
+            case Action::Left:
+            case Action::Right: a.miniFocusBtn = !a.miniFocusBtn; break;
+            case Action::Cross:
+                if (a.miniFocusBtn) a.nextTrack();
+                else a.player.togglePause();
+                break;
+            default: break;
+        }
+        return;
+    }
+
+    Screen* s = screensGet(a.screen);
+    switch (act) {
+        case Action::Up: s->onDpad(a, 0, -1); break;
+        case Action::Down:
+            if (s->onDpad(a, 0, 1)) a.miniFocus = true;
             break;
-        case Action::Next: nextTrack(a, false); break;
-        case Action::Prev: prevTrack(a); break;
-        case Action::Repeat: a.player.cycleRepeat(); a.barDirty = true; break;
-        case Action::Quit: a.quitting = true; break;
+        case Action::Left: s->onDpad(a, -1, 0); break;
+        case Action::Right: s->onDpad(a, 1, 0); break;
+        case Action::Cross: s->onCross(a); break;
+        case Action::Square: s->onSquare(a); break;
+        case Action::Circle: s->onBack(a); break;
         default: break;
     }
 }
 
+enum { TD = 0, TM = 1, TU = 2 };
+
+static void doTouch(App& a, int x, int y, int kind) {
+    if (a.chooseOpen) {
+        if (kind == TD) {
+            SDL_Rect panel = screensChoosePanelRect();
+            int y0 = panel.y + 60;
+            int n = (int)a.playlists.all().size();
+            int rows = n + 2;
+            if (x >= panel.x && x < panel.x + panel.w && y >= y0 &&
+                y < y0 + rows * 44) {
+                a.chooseIndex = (y - y0) / 44;
+                chooseConfirm(a);
+            }
+        }
+        return;
+    }
+    if (a.confirmOpen) {
+        if (kind == TD) {
+            if (uiInRect(x, y, screensConfirmYesRect())) confirmResult(a, true);
+            else if (uiInRect(x, y, screensConfirmNoRect())) confirmResult(a, false);
+        }
+        return;
+    }
+    if (a.textInput) return;
+
+    if (a.screen != ScreenId::FullPlayer && a.screen != ScreenId::Scan) {
+        if (kind == TD && y >= MINI_Y) {
+            if (uiInRect(x, y, screensMiniPlayRect())) {
+                a.player.togglePause();
+                return;
+            }
+            if (uiInRect(x, y, screensMiniNextRect())) {
+                a.nextTrack();
+                return;
+            }
+            a.prevScreen = a.screen;
+            a.openScreen(ScreenId::FullPlayer, false);
+            return;
+        }
+    }
+    screensGet(a.screen)->onTouch(a, x, y, kind == TD, kind == TM, kind == TU);
+}
+
 static void updateHeld(App& a) {
-    if (a.heldDir == 0) return;
+    int dx = a.heldDx, dy = a.heldDy;
+    if (a.gc) {
+        Sint16 ax = SDL_GameControllerGetAxis(a.gc, SDL_CONTROLLER_AXIS_LEFTX);
+        Sint16 ay = SDL_GameControllerGetAxis(a.gc, SDL_CONTROLLER_AXIS_LEFTY);
+        const Sint16 dz = 12000;
+        if (ay < -dz) dy = -1;
+        else if (ay > dz) dy = 1;
+        else if (ax < -dz) dx = -1;
+        else if (ax > dz) dx = 1;
+    }
+    if (dx == 0 && dy == 0) {
+        a.heldRepeated = false;
+        return;
+    }
     Uint32 now = SDL_GetTicks();
-    Uint32 interval = a.heldRepeated ? 90 : 350;
+    Uint32 interval = a.heldRepeated ? 110 : 350;
     if (now - a.heldStart >= interval) {
         a.heldStart = now;
         a.heldRepeated = true;
-        performAction(a, a.heldDir > 0 ? Action::Down : Action::Up);
+        doAction(a, dy < 0 ? Action::Up
+                   : dy > 0 ? Action::Down
+                   : dx < 0 ? Action::Left : Action::Right);
     }
 }
 
-static bool inRect(int x, int y, const SDL_Rect& r) {
-    return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+static void popUtf8(std::string& s) {
+    if (s.empty()) return;
+    s.pop_back();
+    while (!s.empty() && ((unsigned char)s.back() & 0xC0) == 0x80) s.pop_back();
 }
 
-static void pointerPos(const SDL_Event& ev, int& x, int& y) {
-    if (ev.type == SDL_FINGERDOWN || ev.type == SDL_FINGERMOTION || ev.type == SDL_FINGERUP) {
-        x = (int)(ev.tfinger.x * W);
-        y = (int)(ev.tfinger.y * H);
-    } else {
-        x = ev.button.x;
-        y = ev.button.y;
+static void finishText(App& a, bool ok) {
+    a.textInput = false;
+    SDL_StopTextInput();
+    if (ok) {
+        TextAction act = a.textAction;
+        a.textAction = TextAction::None;
+        executeTextResult(a, act, a.textBuf);
     }
-}
-
-static void handlePointer(App& a, const SDL_Event& ev) {
-    int x, y;
-    pointerPos(ev, x, y);
-
-    if (ev.type == SDL_FINGERDOWN || ev.type == SDL_MOUSEBUTTONDOWN) {
-        if (inRect(x, y, ZONE_PREV)) { prevTrack(a); return; }
-        if (inRect(x, y, ZONE_PLAY)) { a.player.togglePause(); a.barDirty = true; return; }
-        if (inRect(x, y, ZONE_NEXT)) { nextTrack(a, false); return; }
-        if (inRect(x, y, ZONE_STOP)) { performAction(a, Action::Stop); return; }
-        if (y >= BAR_TOP) {
-            if (inRect(x, y, ZONE_PROGRESS) && a.player.loaded() && a.player.length() > 0) {
-                double frac = (double)(x - BAR_PROGRESS.x) / BAR_PROGRESS.w;
-                frac = std::max(0.0, std::min(1.0, frac));
-                a.player.seek(frac * a.player.length());
-                a.seeking = true;
-                a.barDirty = true;
-            }
-            return;
-        }
-        if (y >= LIST_TOP && y < BAR_TOP) {
-            int row = (y - LIST_TOP) / ROW_H + a.listScroll;
-            if (row >= 0 && row < (int)a.browser.entries().size()) {
-                a.browser.setIndex(row);
-                activateSelection(a);
-                a.listDirty = true;
-            }
-        }
-    } else if ((ev.type == SDL_FINGERMOTION || ev.type == SDL_MOUSEMOTION) && a.seeking &&
-               a.player.loaded() && a.player.length() > 0) {
-        double frac = (double)(x - BAR_PROGRESS.x) / BAR_PROGRESS.w;
-        frac = std::max(0.0, std::min(1.0, frac));
-        a.player.seek(frac * a.player.length());
-        a.barDirty = true;
-    } else if (ev.type == SDL_FINGERUP || ev.type == SDL_MOUSEBUTTONUP) {
-        a.seeking = false;
-    }
+    a.textAction = TextAction::None;
 }
 
 static void handleEvents(App& a) {
@@ -458,207 +474,92 @@ static void handleEvents(App& a) {
             case SDL_QUIT:
                 a.quitting = true;
                 break;
-            case SDL_CONTROLLERBUTTONDOWN: {
-                Action act = mapControllerButton(ev.cbutton.button);
-                performAction(a, act);
-                if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP ||
-                    ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_DOWN) {
-                    a.heldDir = (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP) ? -1 : 1;
-                    a.heldStart = SDL_GetTicks();
-                    a.heldRepeated = false;
-                }
-                break;
-            }
-            case SDL_CONTROLLERBUTTONUP:
-                if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP ||
-                    ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_DOWN)
-                    a.heldDir = 0;
+            case SDL_TEXTINPUT:
+                if (a.textInput && a.textBuf.size() < 60) a.textBuf += ev.text.text;
                 break;
             case SDL_KEYDOWN:
                 if (ev.key.repeat) break;
-                performAction(a, mapKey(ev.key.keysym.sym));
-                if (ev.key.keysym.sym == SDLK_UP) {
-                    a.heldDir = -1;
-                    a.heldStart = SDL_GetTicks();
-                    a.heldRepeated = false;
-                } else if (ev.key.keysym.sym == SDLK_DOWN) {
-                    a.heldDir = 1;
-                    a.heldStart = SDL_GetTicks();
-                    a.heldRepeated = false;
+                if (a.textInput) {
+                    SDL_Keycode k = ev.key.keysym.sym;
+                    if (k == SDLK_RETURN || k == SDLK_KP_ENTER) finishText(a, true);
+                    else if (k == SDLK_ESCAPE) finishText(a, false);
+                    else if (k == SDLK_BACKSPACE) popUtf8(a.textBuf);
+                    break;
+                }
+                if (ev.key.keysym.sym == SDLK_SPACE) {
+                    if (a.player.loaded()) a.player.togglePause();
+                    break;
+                }
+                doAction(a, mapKey(ev.key.keysym.sym));
+                switch (ev.key.keysym.sym) {
+                    case SDLK_UP: a.heldDy = -1; a.heldStart = SDL_GetTicks(); a.heldRepeated = false; break;
+                    case SDLK_DOWN: a.heldDy = 1; a.heldStart = SDL_GetTicks(); a.heldRepeated = false; break;
+                    case SDLK_LEFT: a.heldDx = -1; a.heldStart = SDL_GetTicks(); a.heldRepeated = false; break;
+                    case SDLK_RIGHT: a.heldDx = 1; a.heldStart = SDL_GetTicks(); a.heldRepeated = false; break;
+                    default: break;
                 }
                 break;
             case SDL_KEYUP:
-                if (ev.key.keysym.sym == SDLK_UP || ev.key.keysym.sym == SDLK_DOWN)
-                    a.heldDir = 0;
+                switch (ev.key.keysym.sym) {
+                    case SDLK_UP: a.heldDy = 0; break;
+                    case SDLK_DOWN: a.heldDy = 0; break;
+                    case SDLK_LEFT: a.heldDx = 0; break;
+                    case SDLK_RIGHT: a.heldDx = 0; break;
+                    default: break;
+                }
                 break;
-            case SDL_FINGERDOWN:
-            case SDL_FINGERMOTION:
-            case SDL_FINGERUP:
-            case SDL_MOUSEBUTTONDOWN:
-            case SDL_MOUSEMOTION:
-            case SDL_MOUSEBUTTONUP:
-                handlePointer(a, ev);
+            case SDL_CONTROLLERBUTTONDOWN:
+                doAction(a, mapControllerButton(ev.cbutton.button));
+                switch (ev.cbutton.button) {
+                    case SDL_CONTROLLER_BUTTON_DPAD_UP: a.heldDy = -1; a.heldStart = SDL_GetTicks(); a.heldRepeated = false; break;
+                    case SDL_CONTROLLER_BUTTON_DPAD_DOWN: a.heldDy = 1; a.heldStart = SDL_GetTicks(); a.heldRepeated = false; break;
+                    case SDL_CONTROLLER_BUTTON_DPAD_LEFT: a.heldDx = -1; a.heldStart = SDL_GetTicks(); a.heldRepeated = false; break;
+                    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: a.heldDx = 1; a.heldStart = SDL_GetTicks(); a.heldRepeated = false; break;
+                    default: break;
+                }
                 break;
-            case SDL_MOUSEWHEEL:
-                a.browser.move(ev.wheel.y > 0 ? -3 : 3);
-                a.listDirty = true;
+            case SDL_CONTROLLERBUTTONUP:
+                switch (ev.cbutton.button) {
+                    case SDL_CONTROLLER_BUTTON_DPAD_UP: a.heldDy = 0; break;
+                    case SDL_CONTROLLER_BUTTON_DPAD_DOWN: a.heldDy = 0; break;
+                    case SDL_CONTROLLER_BUTTON_DPAD_LEFT: a.heldDx = 0; break;
+                    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: a.heldDx = 0; break;
+                    default: break;
+                }
                 break;
+            case SDL_FINGERDOWN: {
+                int x = (int)(ev.tfinger.x * SCR_W);
+                int y = (int)(ev.tfinger.y * SCR_H);
+                doTouch(a, x, y, TD);
+                break;
+            }
+            case SDL_FINGERMOTION: {
+                int x = (int)(ev.tfinger.x * SCR_W);
+                int y = (int)(ev.tfinger.y * SCR_H);
+                doTouch(a, x, y, TM);
+                break;
+            }
+            case SDL_FINGERUP: {
+                int x = (int)(ev.tfinger.x * SCR_W);
+                int y = (int)(ev.tfinger.y * SCR_H);
+                doTouch(a, x, y, TU);
+                break;
+            }
+            case SDL_MOUSEBUTTONDOWN: doTouch(a, ev.button.x, ev.button.y, TD); break;
+            case SDL_MOUSEMOTION: doTouch(a, ev.motion.x, ev.motion.y, TM); break;
+            case SDL_MOUSEBUTTONUP: doTouch(a, ev.button.x, ev.button.y, TU); break;
+            case SDL_MOUSEWHEEL: {
+                if (!a.chooseOpen && !a.confirmOpen && !a.textInput && !a.miniFocus)
+                    doAction(a, ev.wheel.y > 0 ? Action::Up : Action::Down);
+                break;
+            }
             default:
                 break;
         }
     }
 }
 
-// ------------------------------------------------------------------ render
-
-static void renderHeader(App& a) {
-    drawText(a.ren, a.fontBold, "Vita Music", 12, 6, ACCENT);
-    std::string path = truncateText(a.fontSmall, a.browser.dir(), 560);
-    drawText(a.ren, a.fontSmall, path, 12, 38, DIM);
-
-    char buf[64];
-    const char* rm = a.player.repeat() == RepeatMode::Off ? "OFF"
-                     : a.player.repeat() == RepeatMode::All ? "ALL" : "ONE";
-    std::snprintf(buf, sizeof buf, "Vol %d%%   RPT %s",
-                  (int)(a.player.volume() * 100), rm);
-    int w = textWidth(a.fontSmall, buf);
-    drawText(a.ren, a.fontSmall, buf, W - 12 - w, 38, DIM);
-}
-
-static void renderList(App& a) {
-    const auto& items = a.browser.entries();
-    int visible = (BAR_TOP - LIST_TOP) / ROW_H;
-
-    if (items.empty()) {
-        drawTextCentered(a.ren, a.font,
-                         "Пусто — закинь музыку в ux0:/music",
-                         W / 2, LIST_TOP + (BAR_TOP - LIST_TOP) / 2, DIM);
-        return;
-    }
-
-    int maxScroll = std::max(0, (int)items.size() - visible);
-    a.listScroll = std::min(a.listScroll, maxScroll);
-    if (a.browser.index() < a.listScroll) a.listScroll = a.browser.index();
-    if (a.browser.index() >= a.listScroll + visible)
-        a.listScroll = a.browser.index() - visible + 1;
-    if (a.listScroll < 0) a.listScroll = 0;
-
-    for (int v = 0; v < visible; ++v) {
-        int idx = a.listScroll + v;
-        if (idx >= (int)items.size()) break;
-        const Entry& e = items[idx];
-        bool sel = (idx == a.browser.index());
-        int y = LIST_TOP + v * ROW_H;
-
-        if (sel) {
-            SDL_SetRenderDrawColor(a.ren, SEL_BG.r, SEL_BG.g, SEL_BG.b, 255);
-            SDL_Rect r = {8, y + 1, W - 16, ROW_H - 2};
-            SDL_RenderFillRect(a.ren, &r);
-        }
-
-        SDL_Texture* tex = a.rowCache.find(idx, sel);
-        if (!tex) {
-            std::string label;
-            SDL_Color col = TEXT;
-            if (e.isDir) {
-                label = e.name + "/";
-                col = sel ? TEXT : DIM;
-            } else {
-                label = "♪ " + e.name;
-                if (!a.currentPath.empty() && e.path == a.currentPath) col = ACCENT;
-            }
-            label = truncateText(a.font, label, W - 200);
-            tex = makeText(a.ren, a.font, label, col);
-            a.rowCache.insert(idx, sel, tex);
-        }
-        if (tex) {
-            int tw, th;
-            SDL_QueryTexture(tex, nullptr, nullptr, &tw, &th);
-            SDL_Rect r = {16, y + (ROW_H - th) / 2, tw, th};
-            SDL_RenderCopy(a.ren, tex, nullptr, &r);
-        }
-    }
-}
-
-static void drawButton(App& a, const SDL_Rect& r, const std::string& glyph,
-                       bool active) {
-    SDL_SetRenderDrawColor(a.ren, active ? 62 : 40, active ? 70 : 44,
-                           active ? 86 : 54, 255);
-    SDL_RenderFillRect(a.ren, &r);
-    drawTextCentered(a.ren, a.fontSmall, glyph, r.x + r.w / 2, r.y + r.h / 2, TEXT);
-}
-
-static void renderBar(App& a) {
-    SDL_SetRenderDrawColor(a.ren, PANEL.r, PANEL.g, PANEL.b, 255);
-    SDL_Rect p = {0, BAR_TOP, W, H - BAR_TOP};
-    SDL_RenderFillRect(a.ren, &p);
-    SDL_SetRenderDrawColor(a.ren, 60, 64, 74, 255);
-    SDL_RenderDrawLine(a.ren, 0, BAR_TOP, W, BAR_TOP);
-
-    // cover art
-    SDL_Rect cover = {6, BAR_TOP + 6, 72, 72};
-    if (a.coverTex) {
-        int cw, ch;
-        SDL_QueryTexture(a.coverTex, nullptr, nullptr, &cw, &ch);
-        if (cw > 0 && ch > 0) {
-            double s = std::min(72.0 / cw, 72.0 / ch);
-            int dw = (int)(cw * s), dh = (int)(ch * s);
-            SDL_Rect dst = {cover.x + (72 - dw) / 2, cover.y + (72 - dh) / 2, dw, dh};
-            SDL_RenderCopy(a.ren, a.coverTex, nullptr, &dst);
-        }
-    } else {
-        SDL_SetRenderDrawColor(a.ren, 36, 39, 48, 255);
-        SDL_RenderFillRect(a.ren, &cover);
-        drawTextCentered(a.ren, a.font, "♪", cover.x + 36, cover.y + 30, DIM);
-    }
-    SDL_SetRenderDrawColor(a.ren, 70, 74, 84, 255);
-    SDL_RenderDrawRect(a.ren, &cover);
-
-    // title / artist
-    std::string title = a.meta.title.empty() ? "—" : a.meta.title;
-    std::string sub = a.meta.artist;
-    if (!a.meta.album.empty())
-        sub += a.meta.artist.empty() ? a.meta.album : " · " + a.meta.album;
-    title = truncateText(a.fontBold, title, 780);
-    sub = truncateText(a.fontSmall, sub, 780);
-    drawText(a.ren, a.fontBold, title, 92, BAR_TOP + 6, TEXT);
-    if (!sub.empty()) drawText(a.ren, a.fontSmall, sub, 92, BAR_TOP + 38, DIM);
-
-    // progress
-    SDL_SetRenderDrawColor(a.ren, TRACK.r, TRACK.g, TRACK.b, 255);
-    SDL_RenderFillRect(a.ren, &BAR_PROGRESS);
-    if (a.player.loaded() && a.player.length() > 0) {
-        double frac = a.player.position() / a.player.length();
-        frac = std::max(0.0, std::min(1.0, frac));
-        SDL_Rect fill = {BAR_PROGRESS.x, BAR_PROGRESS.y,
-                         (int)(BAR_PROGRESS.w * frac), BAR_PROGRESS.h};
-        SDL_SetRenderDrawColor(a.ren, ACCENT.r, ACCENT.g, ACCENT.b, 255);
-        SDL_RenderFillRect(a.ren, &fill);
-    }
-
-    // time
-    std::string t = fmtTime(a.player.position());
-    if (a.player.loaded() && a.player.length() > 0)
-        t += " / " + fmtTime(a.player.length());
-    drawText(a.ren, a.fontSmall, t, 92, BAR_TOP + 62, DIM);
-
-    // buttons
-    drawButton(a, ZONE_PREV, "◀◀", false);
-    drawButton(a, ZONE_PLAY, a.player.playing() ? "▮▮" : "▶", a.player.loaded());
-    drawButton(a, ZONE_NEXT, "▶▶", false);
-    drawButton(a, ZONE_STOP, "■", false);
-}
-
-static void render(App& a) {
-    SDL_SetRenderDrawColor(a.ren, BG.r, BG.g, BG.b, 255);
-    SDL_RenderClear(a.ren);
-    renderHeader(a);
-    renderList(a);
-    renderBar(a);
-    SDL_RenderPresent(a.ren);
-}
-
-// -------------------------------------------------------------------- init
+// ------------------------------------------------------------------ init
 
 static bool initApp(App& a, int argc, char** argv) {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK |
@@ -673,7 +574,7 @@ static bool initApp(App& a, int argc, char** argv) {
     winFlags |= SDL_WINDOW_RESIZABLE;
 #endif
     a.win = SDL_CreateWindow("Vita Music", SDL_WINDOWPOS_CENTERED,
-                             SDL_WINDOWPOS_CENTERED, W, H, winFlags);
+                             SDL_WINDOWPOS_CENTERED, SCR_W, SCR_H, winFlags);
     if (!a.win) {
         SDL_Log("Window failed: %s", SDL_GetError());
         return false;
@@ -684,7 +585,7 @@ static bool initApp(App& a, int argc, char** argv) {
         SDL_Log("Renderer failed: %s", SDL_GetError());
         return false;
     }
-    SDL_RenderSetLogicalSize(a.ren, W, H);
+    SDL_RenderSetLogicalSize(a.ren, SCR_W, SCR_H);
 
     if (TTF_Init() != 0) {
         SDL_Log("TTF_Init failed: %s", SDL_GetError());
@@ -696,51 +597,116 @@ static bool initApp(App& a, int argc, char** argv) {
         return false;
     }
 
-    for (int i = 0; i < SDL_NumJoysticks(); ++i)
-        SDL_GameControllerOpen(i);
+    if (SDL_NumJoysticks() > 0) a.gc = SDL_GameControllerOpen(0);
 
     std::string fonts = assetDir() + "fonts/";
-    a.fontSmall = TTF_OpenFont((fonts + "DejaVuSans.ttf").c_str(), 16);
-    a.font = TTF_OpenFont((fonts + "DejaVuSans.ttf").c_str(), 21);
-    a.fontBold = TTF_OpenFont((fonts + "DejaVuSans-Bold.ttf").c_str(), 23);
-    if (!a.font || !a.fontSmall || !a.fontBold) {
+    a.fonts.small = TTF_OpenFont((fonts + "DejaVuSans.ttf").c_str(), 16);
+    a.fonts.normal = TTF_OpenFont((fonts + "DejaVuSans.ttf").c_str(), 21);
+    a.fonts.bold = TTF_OpenFont((fonts + "DejaVuSans-Bold.ttf").c_str(), 23);
+    a.fonts.big = TTF_OpenFont((fonts + "DejaVuSans-Bold.ttf").c_str(), 36);
+    if (!a.fonts.small || !a.fonts.normal || !a.fonts.bold || !a.fonts.big) {
         SDL_Log("Failed to load fonts from %s", fonts.c_str());
         return false;
     }
 
+    a.thumbs.init(a.ren);
+
     if (!a.player.init()) SDL_Log("Warning: audio init failed");
 
-    std::string startDir;
-    if (argc > 1) {
-        startDir = argv[1];
+    std::string pref = a.prefDir();
+    ensureDir(pref);
+    ensureDir(pref + "playlists");
+    ensureDir(pref + "covers");
+    a.playlists.init(pref + "playlists");
+
+    // scan root
+    if (argc > 1) a.scanRoot = argv[1];
 #ifdef __VITA__
-    } else if (dirExists("ux0:/music")) {
-        startDir = "ux0:/music";
-    } else {
-        startDir = "ux0:";
+    else a.scanRoot = dirExists("ux0:/music") ? "ux0:/music" : "ux0:";
 #else
-    } else {
+    else {
         const char* home = std::getenv("HOME");
         if (home) {
             std::string m = std::string(home) + "/Music";
-            if (dirExists(m)) startDir = m;
+            if (dirExists(m)) a.scanRoot = m;
         }
-        if (startDir.empty()) startDir = ".";
-#endif
+        if (a.scanRoot.empty()) a.scanRoot = ".";
     }
-    a.browser.setDir(startDir);
+#endif
     return true;
 }
 
+static void renderScanFrame(App& a) {
+    SDL_SetRenderDrawColor(a.ren, UI_BG.r, UI_BG.g, UI_BG.b, 255);
+    SDL_RenderClear(a.ren);
+    screensGet(ScreenId::Scan)->render(a);
+    SDL_RenderPresent(a.ren);
+    SDL_Event ev;
+    while (SDL_PollEvent(&ev))
+        if (ev.type == SDL_QUIT) a.quitting = true;
+}
+
+static void scanLibrary(App& a) {
+    a.screen = ScreenId::Scan;
+    a.scanFiles = 0;
+    a.scanTracks = 0;
+    a.library.scan(a.scanRoot, a.prefDir() + "covers", [&](int f, int t) {
+        a.scanFiles = f;
+        a.scanTracks = t;
+        renderScanFrame(a);
+    });
+    a.scanDone = true;
+}
+
+// ------------------------------------------------------------------ render
+
+static void renderTextInput(App& a) {
+    SDL_SetRenderDrawBlendMode(a.ren, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(a.ren, 0, 0, 0, 150);
+    SDL_Rect dim = {0, 0, SCR_W, SCR_H};
+    SDL_RenderFillRect(a.ren, &dim);
+    SDL_SetRenderDrawBlendMode(a.ren, SDL_BLENDMODE_NONE);
+
+    SDL_Rect panel = {230, 180, 500, 180};
+    SDL_SetRenderDrawColor(a.ren, UI_PANEL.r, UI_PANEL.g, UI_PANEL.b, 255);
+    SDL_RenderFillRect(a.ren, &panel);
+    SDL_SetRenderDrawColor(a.ren, 70, 72, 82, 255);
+    SDL_RenderDrawRect(a.ren, &panel);
+    uiDrawTextCentered(a.ren, a.fonts.bold, a.textTitle, SCR_W / 2, panel.y + 30,
+                       UI_TEXT);
+    std::string txt = a.textBuf + "_";
+    uiDrawTextCentered(a.ren, a.fonts.normal, txt, SCR_W / 2, panel.y + 90, UI_TEXT);
+    uiDrawTextCentered(a.ren, a.fonts.small, "Enter — OK · Esc — отмена",
+                       SCR_W / 2, panel.y + 140, UI_DIM);
+}
+
+static void render(App& a) {
+    SDL_SetRenderDrawColor(a.ren, UI_BG.r, UI_BG.g, UI_BG.b, 255);
+    SDL_RenderClear(a.ren);
+
+    screensGet(a.screen)->render(a);
+    if (a.screen != ScreenId::FullPlayer && a.screen != ScreenId::Scan)
+        screensRenderMiniPlayer(a);
+
+    if (a.chooseOpen) screensRenderChoose(a);
+    if (a.confirmOpen) screensRenderConfirm(a);
+#ifndef __VITA__
+    if (a.textInput) renderTextInput(a);
+#endif
+    SDL_RenderPresent(a.ren);
+}
+
 static void shutdownApp(App& a) {
-    a.rowCache.clear();
-    if (a.coverTex) SDL_DestroyTexture(a.coverTex);
+    a.thumbs.clear();
+    if (a.coverMem) SDL_DestroyTexture(a.coverMem);
     a.player.shutdown();
-    if (a.font) TTF_CloseFont(a.font);
-    if (a.fontSmall) TTF_CloseFont(a.fontSmall);
-    if (a.fontBold) TTF_CloseFont(a.fontBold);
+    if (a.fonts.small) TTF_CloseFont(a.fonts.small);
+    if (a.fonts.normal) TTF_CloseFont(a.fonts.normal);
+    if (a.fonts.bold) TTF_CloseFont(a.fonts.bold);
+    if (a.fonts.big) TTF_CloseFont(a.fonts.big);
     TTF_Quit();
     IMG_Quit();
+    if (a.gc) SDL_GameControllerClose(a.gc);
     if (a.ren) SDL_DestroyRenderer(a.ren);
     if (a.win) SDL_DestroyWindow(a.win);
     SDL_Quit();
@@ -752,22 +718,16 @@ int main(int argc, char** argv) {
     App a;
     if (!initApp(a, argc, argv)) return 1;
 
+    scanLibrary(a);
+    if (a.quitting) return 0;
+    a.openScreen(ScreenId::Library, false);
+
     while (!a.quitting) {
         handleEvents(a);
         updateHeld(a);
         a.player.update();
 
-        if (a.player.ended()) {
-            switch (a.player.repeat()) {
-                case RepeatMode::One:
-                    a.player.seek(0);
-                    a.player.play();
-                    break;
-                case RepeatMode::All: nextTrack(a, true); break;
-                case RepeatMode::Off: nextTrack(a, false); break;
-            }
-            a.barDirty = true;
-        }
+        if (a.player.ended()) a.nextTrack();
 
         render(a);
         SDL_Delay(16);
