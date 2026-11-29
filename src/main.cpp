@@ -55,13 +55,19 @@ static void ensureDir(const std::string& p) {
     }
 }
 
-static std::string assetDir() {
+std::string assetDir() {
+    // 1. next to the executable (the CMake host build copies assets there;
+    //    on Vita this is app0:/assets from the VPK)
     char* base = SDL_GetBasePath();
     if (base) {
         std::string cand = std::string(base) + "assets/";
         SDL_free(base);
         if (dirExists(cand)) return cand;
     }
+    // 2. relative to the current directory (running from the source root)
+    if (dirExists("assets/")) return "assets/";
+    // 3. one level up (running from a build subdirectory)
+    if (dirExists("../assets/")) return "../assets/";
     return "assets/";
 }
 
