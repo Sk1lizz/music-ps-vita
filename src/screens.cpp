@@ -369,10 +369,10 @@ public:
                 }
                 uiDrawTextCentered(a.ren, a.fonts.normal,
                                    uiTruncate(a.fonts.normal, al.name, COVER),
-                                   cx + CELL_W / 2, cy + COVER + 18, UI_TEXT);
+                                   cx + CELL_W / 2, cy + COVER + 10, UI_TEXT);
                 uiDrawTextCentered(a.ren, a.fonts.small,
                                    plural((int)al.tracks.size(), "трек", "трека", "треков"),
-                                   cx + CELL_W / 2, cy + COVER + 42, UI_DIM);
+                                   cx + CELL_W / 2, cy + COVER + 33, UI_DIM);
             }
         }
         endClip(a.ren);
@@ -642,10 +642,10 @@ public:
                 }
                 uiDrawTextCentered(a.ren, a.fonts.normal,
                                    uiTruncate(a.fonts.normal, p.name, COVER),
-                                   cx + CELL_W / 2, cy + COVER + 18, UI_TEXT);
+                                   cx + CELL_W / 2, cy + COVER + 10, UI_TEXT);
                 uiDrawTextCentered(a.ren, a.fonts.small,
                                    plural((int)p.tracks.size(), "трек", "трека", "треков"),
-                                   cx + CELL_W / 2, cy + COVER + 42, UI_DIM);
+                                   cx + CELL_W / 2, cy + COVER + 33, UI_DIM);
             }
         }
         endClip(a.ren);
