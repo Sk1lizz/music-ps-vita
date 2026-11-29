@@ -119,8 +119,8 @@ void App::playAt(int idx) {
     if (idx < 0 || idx >= (int)queue.size()) return;
     queuePos = idx;
     currentPath = queue[idx];
-    if (!player.load(currentPath)) return;
 
+    // Update metadata even if decoding fails — the UI must stay consistent.
     const LibraryTrack* t = library.findByPath(currentPath);
     if (t) {
         currentMeta = *t;
@@ -130,6 +130,8 @@ void App::playAt(int idx) {
                                    m.genre, m.trackNo);
     }
     loadCoverForCurrent();
+    ++trackEpoch; // invalidate cached row textures (current-track highlight)
+    player.load(currentPath);
 }
 
 void App::nextTrack() {
@@ -394,9 +396,16 @@ static void doTouch(App& a, int x, int y, int kind) {
             int n = (int)a.playlists.all().size();
             int rows = n + 2;
             if (x >= panel.x && x < panel.x + panel.w && y >= y0 &&
-                y < y0 + rows * 44) {
-                a.chooseIndex = (y - y0) / 44;
-                chooseConfirm(a);
+                y < y0 + 6 * 44) {
+                int idx = screensChooseScroll(a) + (y - y0) / 44;
+                if (idx < rows) {
+                    a.chooseIndex = idx;
+                    chooseConfirm(a);
+                }
+            } else if (!uiInRect(x, y, panel)) {
+                // tapped outside the dialog — cancel
+                a.chooseOpen = false;
+                a.pendingAdd.clear();
             }
         }
         return;
@@ -439,11 +448,19 @@ static void updateHeld(App& a) {
         else if (ax < -dz) dx = -1;
         else if (ax > dz) dx = 1;
     }
-    if (dx == 0 && dy == 0) {
+    bool active = (dx != 0 || dy != 0);
+    if (!active) {
         a.heldRepeated = false;
+        a.heldWasActive = false;
         return;
     }
     Uint32 now = SDL_GetTicks();
+    if (!a.heldWasActive) {
+        // fresh engagement (stick or key) — start the repeat timer now
+        a.heldStart = now;
+        a.heldRepeated = false;
+        a.heldWasActive = true;
+    }
     Uint32 interval = a.heldRepeated ? 110 : 350;
     if (now - a.heldStart >= interval) {
         a.heldStart = now;

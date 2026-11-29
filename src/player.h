@@ -47,6 +47,7 @@ public:
     void cycleRepeat();
 
 private:
+    bool ready = false; // backend initialized successfully
     bool isLoaded = false;
     bool isPlaying = false;
     bool reachedEnd = false;

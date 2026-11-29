@@ -37,3 +37,4 @@ SDL_Rect screensMiniPlayRect();
 SDL_Rect screensMiniNextRect();
 void screensRenderChoose(App& a);
 void screensRenderConfirm(App& a);
+int screensChooseScroll(App& a);
