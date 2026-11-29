@@ -55,7 +55,7 @@ SDL2 + SoLoud.
 ## Сборка под PS Vita
 
 ```sh
-export VITASDK=/Users/ruslan/vitasdk        # твой путь
+export VITASDK=/Users/ruslan/Documents/vitasdk   # твой путь
 export PATH="$VITASDK/bin:$PATH"
 python3 tools/gen_assets.py                  # LiveArea-арт (один раз)
 cmake -S . -B build-vita \
@@ -79,8 +79,8 @@ cmake --build build-host -j$(sysctl -n hw.ncpu)
 ## Установка VitaSDK (macOS)
 
 ```sh
-git clone https://github.com/vitasdk/vdpm ~/vdpm
-cd ~/vdpm && ./bootstrap-vitasdk.sh --install-dir "$HOME/vitasdk"
+git clone https://github.com/vitasdk/vdpm /tmp/vdpm
+cd /tmp/vdpm && ./bootstrap-vitasdk.sh --install-dir "$HOME/Documents/vitasdk"
 vdpm install sdl2 sdl2_ttf sdl2_image soloud
 ```
 
