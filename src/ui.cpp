@@ -125,22 +125,26 @@ SDL_Texture* ThumbCache::get(const std::string& path, int w, int h) {
 
     SDL_Texture* dst = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA8888,
                                          SDL_TEXTUREACCESS_TARGET, w, h);
-    if (!dst) {
+    SDL_Texture* result;
+    if (dst) {
+        SDL_SetTextureBlendMode(dst, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderTarget(ren, dst);
+        int cw, ch;
+        SDL_QueryTexture(src, nullptr, nullptr, &cw, &ch);
+        if (cw > 0 && ch > 0) {
+            double s = std::min((double)w / cw, (double)h / ch);
+            int dw = (int)(cw * s), dh = (int)(ch * s);
+            SDL_Rect dr = {(w - dw) / 2, (h - dh) / 2, dw, dh};
+            SDL_RenderCopy(ren, src, nullptr, &dr);
+        }
+        SDL_SetRenderTarget(ren, nullptr);
         SDL_DestroyTexture(src);
-        return nullptr;
+        result = dst;
+    } else {
+        // Render targets may be unsupported (some Vita SDL builds): cache
+        // the raw texture — drawCoverFit scales it at draw time.
+        result = src;
     }
-    SDL_SetTextureBlendMode(dst, SDL_BLENDMODE_BLEND);
-    SDL_SetRenderTarget(ren, dst);
-    int cw, ch;
-    SDL_QueryTexture(src, nullptr, nullptr, &cw, &ch);
-    if (cw > 0 && ch > 0) {
-        double s = std::min((double)w / cw, (double)h / ch);
-        int dw = (int)(cw * s), dh = (int)(ch * s);
-        SDL_Rect dr = {(w - dw) / 2, (h - dh) / 2, dw, dh};
-        SDL_RenderCopy(ren, src, nullptr, &dr);
-    }
-    SDL_SetRenderTarget(ren, nullptr);
-    SDL_DestroyTexture(src);
 
     int s = next;
     next = (next + 1) % N;
@@ -148,8 +152,8 @@ SDL_Texture* ThumbCache::get(const std::string& path, int w, int h) {
     slots[s].path = path;
     slots[s].w = w;
     slots[s].h = h;
-    slots[s].tex = dst;
-    return dst;
+    slots[s].tex = result;
+    return result;
 }
 
 // -------------------------------------------------------------- geometry

@@ -2,6 +2,7 @@
 
 #include <SDL2/SDL.h>
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -62,6 +63,8 @@ struct App {
     LibraryTrack currentMeta;      // known when the track is in the library
     std::string currentCoverPath;  // path-based cover (album cover / file)
     SDL_Texture* coverMem = nullptr; // embedded-cover fallback texture
+    unsigned trackEpoch = 0;       // bumped on every track switch
+    std::map<std::string, std::string> coverMemo; // track path -> cover path
 
     // navigation
     ScreenId screen = ScreenId::Scan;
@@ -108,6 +111,7 @@ struct App {
     int heldDy = 0;
     Uint32 heldStart = 0;
     bool heldRepeated = false;
+    bool heldWasActive = false;
 
     bool quitting = false;
 
@@ -120,6 +124,5 @@ struct App {
     void prevTrack();
     void toggleShuffle();
     void loadCoverForCurrent();
-    void stopPlayback();
     std::string prefDir() const;
 };

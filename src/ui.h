@@ -57,7 +57,7 @@ private:
         int w = 0, h = 0;
         SDL_Texture* tex = nullptr;
     };
-    static const int N = 48;
+    static const int N = 24;
     Slot slots[N];
     int next = 0;
 };
