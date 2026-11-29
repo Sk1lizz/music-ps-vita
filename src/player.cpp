@@ -15,12 +15,16 @@ Player::~Player() {
 
 bool Player::init() {
 #ifdef __VITA__
-    return soloud.init(SoLoud::Soloud::CLIP_ROUNDOFF, SoLoud::Soloud::AUTO,
-                       44100, 2048, 2) == SoLoud::SO_NO_ERROR;
+    int rc = soloud.init(SoLoud::Soloud::CLIP_ROUNDOFF, SoLoud::Soloud::AUTO,
+                         44100, 2048, 2);
+    ready = (rc == SoLoud::SO_NO_ERROR);
+    return ready;
 #elif defined(HAVE_SDL2_MIXER)
-    return Mix_OpenAudio(44100, AUDIO_S16SYS, 2, 2048) == 0;
+    ready = (Mix_OpenAudio(44100, AUDIO_S16SYS, 2, 2048) == 0);
+    return ready;
 #else
-    return true; // stub
+    ready = true; // stub
+    return true;
 #endif
 }
 
@@ -36,6 +40,7 @@ void Player::shutdown() {
 bool Player::load(const std::string& path) {
     stop();
     currentPath = path;
+    if (!ready) return false;
 
 #ifdef __VITA__
     stream = new SoLoud::WavStream();
@@ -81,7 +86,7 @@ bool Player::load(const std::string& path) {
 }
 
 void Player::play() {
-    if (!isLoaded) return;
+    if (!isLoaded || !ready) return;
 #ifdef __VITA__
     if (!soloud.isValidVoiceHandle(handle)) {
         // The voice finished playing: restart the track from the beginning.
@@ -106,7 +111,7 @@ void Player::play() {
 }
 
 void Player::pause() {
-    if (!isLoaded || !isPlaying) return;
+    if (!isLoaded || !isPlaying || !ready) return;
 #ifdef __VITA__
     if (soloud.isValidVoiceHandle(handle)) soloud.setPause(handle, true);
 #elif defined(HAVE_SDL2_MIXER)
@@ -144,7 +149,7 @@ void Player::stop() {
 }
 
 void Player::seek(double seconds) {
-    if (!isLoaded) return;
+    if (!isLoaded || !ready) return;
     double limit = len > 0 ? len - 0.1 : seconds;
     seconds = std::max(0.0, std::min(seconds, limit));
     pos = seconds;
@@ -161,7 +166,7 @@ void Player::seekRelative(double seconds) {
 }
 
 void Player::update() {
-    if (!isLoaded) return;
+    if (!isLoaded || !ready) return;
 #ifdef __VITA__
     if (soloud.isValidVoiceHandle(handle)) {
         pos = soloud.getStreamTime(handle);
@@ -202,6 +207,7 @@ bool Player::ended() {
 
 void Player::setVolume(float v) {
     vol = std::max(0.0f, std::min(1.0f, v));
+    if (!ready) return;
 #ifdef __VITA__
     if (isLoaded && soloud.isValidVoiceHandle(handle)) soloud.setVolume(handle, vol);
 #elif defined(HAVE_SDL2_MIXER)

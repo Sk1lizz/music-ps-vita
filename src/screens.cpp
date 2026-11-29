@@ -109,18 +109,24 @@ void drawCoverBox(SDL_Renderer* ren, const UiFonts& f, App& a,
 std::string playlistCoverFor(App& a, const Playlist& p) {
     if (!p.coverPath.empty()) return p.coverPath;
     if (p.tracks.empty()) return "";
-    const LibraryTrack* t = a.library.findByPath(p.tracks[0]);
+    const std::string& trackPath = p.tracks[0];
+    auto it = a.coverMemo.find(trackPath);
+    if (it != a.coverMemo.end()) return it->second;
+    std::string result;
+    const LibraryTrack* t = a.library.findByPath(trackPath);
     if (t) {
         for (size_t i = 0; i < a.library.tracks.size(); ++i) {
-            if (a.library.tracks[i].path == t->path) {
+            if (a.library.tracks[i].path == trackPath) {
                 int aid = a.library.albumForTrack((int)i);
-                if (aid >= 0) return a.library.albums[aid].coverPath;
+                if (aid >= 0) result = a.library.albums[aid].coverPath;
                 break;
             }
         }
-        return "";
+    } else {
+        result = uiFindCoverFile(trackPath);
     }
-    return uiFindCoverFile(p.tracks[0]);
+    a.coverMemo[trackPath] = result;
+    return result;
 }
 
 std::vector<std::string> albumPaths(App& a) {
@@ -150,6 +156,7 @@ public:
     int index = 0;
     int scroll = 0;
     TextRowCache cache;
+    unsigned epoch = 0; // trackEpoch the cache was built for
 
     void enter(App&) override {
         focus = 4;
@@ -217,6 +224,12 @@ public:
     }
 
     void render(App& a) override {
+        // current-track highlight is baked into the cached row textures —
+        // drop them when the playing track changes
+        if (epoch != a.trackEpoch) {
+            cache.clear();
+            epoch = a.trackEpoch;
+        }
         drawTabs(a.ren, a.fonts, true, focus == 0, focus == 1);
 
         if (a.library.artists.empty()) {
@@ -959,7 +972,7 @@ public:
         if (dir.find('/') != std::string::npos) {
             std::string parent = dir.substr(0, dir.find_last_of('/'));
             if (parent.empty()) parent = "/";
-            items.push_back({"..", parent, true});
+            if (parent != dir) items.push_back({"..", parent, true});
         }
         items.insert(items.end(), dirs.begin(), dirs.end());
         items.insert(items.end(), imgs.begin(), imgs.end());
@@ -1172,6 +1185,17 @@ SDL_Rect screensConfirmNoRect() { return uiRect(520, 315, 120, 40); }
 SDL_Rect screensMiniPlayRect() { return uiRect(846, MINI_Y + 18, 48, 40); }
 SDL_Rect screensMiniNextRect() { return uiRect(902, MINI_Y + 18, 48, 40); }
 
+// Row offset of the choose-playlist dialog so the selection stays visible.
+int screensChooseScroll(App& a) {
+    int n = (int)a.playlists.all().size();
+    int rows = n + 2;
+    const int visible = 6; // panel inner height / row height
+    int scroll = a.chooseIndex - visible + 1;
+    if (scroll < 0) scroll = 0;
+    if (scroll > rows - visible) scroll = std::max(0, rows - visible);
+    return scroll;
+}
+
 void screensRenderChoose(App& a) {
     SDL_SetRenderDrawBlendMode(a.ren, SDL_BLENDMODE_BLEND);
     SDL_SetRenderDrawColor(a.ren, 0, 0, 0, 150);
@@ -1189,9 +1213,10 @@ void screensRenderChoose(App& a) {
 
     int n = (int)a.playlists.all().size();
     int rows = n + 2;
+    int scroll = screensChooseScroll(a);
     int y0 = panel.y + 60;
-    for (int i = 0; i < rows; ++i) {
-        int y = y0 + i * 44;
+    for (int i = scroll; i < rows && i < scroll + 6; ++i) {
+        int y = y0 + (i - scroll) * 44;
         bool sel = (i == a.chooseIndex);
         if (sel) {
             SDL_Rect r = {panel.x + 10, y, panel.w - 20, 40};
