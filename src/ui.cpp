@@ -2,6 +2,10 @@
 
 #include <SDL2/SDL_image.h>
 
+#include <dirent.h>
+
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
 
 // ---------------------------------------------------------------- colors
@@ -190,19 +194,48 @@ bool uiFileExists(const std::string& path) {
 }
 
 std::string uiFindCoverFile(const std::string& audioPath) {
-    static const char* names[] = {"cover.jpg", "cover.png", "cover.jpeg",
-                                  "folder.jpg", "front.jpg", "front.png"};
-    std::string dir = audioPath.substr(0, audioPath.find_last_of('/'));
-    for (const char* n : names) {
-        std::string p = dir + "/" + n;
-        if (uiFileExists(p)) return p;
+    // Listing-based lookup: probing candidate names one by one is slow in
+    // emulators (each stat on a missing file can take hundreds of ms).
+    static const char* coverNames[] = {"cover.jpg", "cover.png", "cover.jpeg",
+                                       "folder.jpg", "front.jpg", "front.png"};
+
+    size_t slash = audioPath.find_last_of('/');
+    std::string dir = slash == std::string::npos ? "." : audioPath.substr(0, slash);
+    std::string base = audioPath.substr(slash == std::string::npos ? 0 : slash + 1);
+    size_t dot = base.find_last_of('.');
+    if (dot != std::string::npos) base = base.substr(0, dot);
+    std::transform(base.begin(), base.end(), base.begin(), ::tolower);
+
+    DIR* d = opendir(dir.c_str());
+    if (!d) return "";
+    std::string result;
+    struct dirent* de;
+    while ((de = readdir(d)) != nullptr) {
+        std::string n = de->d_name;
+        std::string lowerName = n;
+        std::transform(lowerName.begin(), lowerName.end(), lowerName.begin(), ::tolower);
+        bool isCover = false;
+        for (const char* c : coverNames)
+            if (lowerName == c) {
+                isCover = true;
+                break;
+            }
+        if (!isCover) {
+            size_t nd = lowerName.find_last_of('.');
+            std::string nb = nd == std::string::npos ? lowerName : lowerName.substr(0, nd);
+            isCover = (nb == base) &&
+                      (lowerName.size() > 4 &&
+                       (lowerName.compare(lowerName.size() - 4, 4, ".jpg") == 0 ||
+                        lowerName.compare(lowerName.size() - 4, 4, ".png") == 0 ||
+                        lowerName.compare(lowerName.size() - 5, 5, ".jpeg") == 0));
+        }
+        if (isCover) {
+            result = dir + "/" + n;
+            break;
+        }
     }
-    std::string base = audioPath.substr(0, audioPath.find_last_of('.'));
-    for (const char* ext : {".jpg", ".png", ".jpeg"}) {
-        std::string p = base + ext;
-        if (uiFileExists(p)) return p;
-    }
-    return "";
+    closedir(d);
+    return result;
 }
 
 bool uiCopyFile(const std::string& from, const std::string& to) {

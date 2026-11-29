@@ -1,5 +1,7 @@
 #include "tags.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -327,7 +329,11 @@ TrackMeta readTrackMeta(const std::string& path) {
     TrackMeta meta;
     parseId3v2(path, meta);
     parseId3v1(path, meta);
-    parseVorbisComments(path, meta);
+    // Vorbis comments only exist in OGG/FLAC — the 256 KiB probe is wasted
+    // on MP3s and slows scanning on slow storage.
+    std::string ext = path.substr(path.find_last_of('.') + 1);
+    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+    if (ext == "ogg" || ext == "flac") parseVorbisComments(path, meta);
     if (meta.title.empty()) meta.title = baseNameNoExt(path);
     return meta;
 }
