@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include <SDL2/SDL.h>
+
 #ifdef __VITA__
 #include <soloud.h>
 #include <soloud_wavstream.h>
@@ -18,12 +20,15 @@ bool Player::init() {
     int rc = soloud.init(SoLoud::Soloud::CLIP_ROUNDOFF, SoLoud::Soloud::AUTO,
                          44100, 2048, 2);
     ready = (rc == SoLoud::SO_NO_ERROR);
+    SDL_Log("audio: SoLoud init rc=%d", rc);
     return ready;
 #elif defined(HAVE_SDL2_MIXER)
     ready = (Mix_OpenAudio(44100, AUDIO_S16SYS, 2, 2048) == 0);
+    SDL_Log("audio: SDL2_mixer open %s", ready ? "ok" : "FAILED");
     return ready;
 #else
     ready = true; // stub
+    SDL_Log("audio: stub backend");
     return true;
 #endif
 }
@@ -44,7 +49,9 @@ bool Player::load(const std::string& path) {
 
 #ifdef __VITA__
     stream = new SoLoud::WavStream();
-    if (stream->load(path.c_str()) != SoLoud::SO_NO_ERROR) {
+    int rc = stream->load(path.c_str());
+    if (rc != SoLoud::SO_NO_ERROR) {
+        SDL_Log("audio: WavStream load FAILED rc=%d: %s", rc, path.c_str());
         delete stream;
         stream = nullptr;
         currentPath.clear();
@@ -52,6 +59,7 @@ bool Player::load(const std::string& path) {
     }
     handle = soloud.play(*stream, vol);
     if (!soloud.isValidVoiceHandle(handle)) {
+        SDL_Log("audio: play() returned invalid handle: %s", path.c_str());
         delete stream;
         stream = nullptr;
         currentPath.clear();
@@ -59,6 +67,7 @@ bool Player::load(const std::string& path) {
     }
     len = stream->getLength();
     if (len < 0) len = 0;
+    SDL_Log("audio: playing %s (len %.1fs)", path.c_str(), len);
 #elif defined(HAVE_SDL2_MIXER)
     music = Mix_LoadMUS(path.c_str());
     if (!music) {
