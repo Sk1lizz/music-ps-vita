@@ -38,11 +38,11 @@ public:
     std::vector<LibraryAlbum> albums;
     std::vector<LibraryArtist> artists;
 
-    // Recursively scans rootDir for MP3s, reads tags, groups into
+    // Recursively scans the root dirs for MP3s, reads tags, groups into
     // artists/albums and caches album covers into coverCacheDir.
     // progress(files, tracks) is called periodically.
     // Returns the number of tracks found.
-    int scan(const std::string& rootDir, const std::string& coverCacheDir,
+    int scan(const std::vector<std::string>& rootDirs, const std::string& coverCacheDir,
              std::function<void(int, int)> progress);
 
     const LibraryTrack* findByPath(const std::string& path) const;

@@ -55,7 +55,8 @@ std::string saveEmbeddedCover(const std::string& dir, int albumIdx,
 
 } // namespace
 
-int Library::scan(const std::string& rootDir, const std::string& coverCacheDir,
+int Library::scan(const std::vector<std::string>& rootDirs,
+                  const std::string& coverCacheDir,
                   std::function<void(int, int)> progress) {
     tracks.clear();
     albums.clear();
@@ -67,8 +68,7 @@ int Library::scan(const std::string& rootDir, const std::string& coverCacheDir,
     int filesSeen = 0;
 
     // recursive walk (iterative with a stack to keep it simple)
-    std::vector<std::string> dirs;
-    dirs.push_back(rootDir);
+    std::vector<std::string> dirs(rootDirs);
     while (!dirs.empty()) {
         std::string dir = dirs.back();
         dirs.pop_back();

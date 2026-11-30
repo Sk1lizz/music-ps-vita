@@ -232,10 +232,19 @@ public:
         }
         drawTabs(a.ren, a.fonts, true, focus == 0, focus == 1);
 
+        {
+            std::string cnt = plural((int)a.library.tracks.size(), "трек", "трека", "треков");
+            int w = uiTextWidth(a.fonts.small, cnt);
+            uiDrawText(a.ren, a.fonts.small, cnt, SCR_W - 12 - w, 38, UI_DIM);
+        }
+
         if (a.library.artists.empty()) {
             uiDrawTextCentered(a.ren, a.fonts.normal,
                                "Музыка не найдена. Закинь MP3 в ux0:/music",
-                               SCR_W / 2, 260, UI_DIM);
+                               SCR_W / 2, 220, UI_DIM);
+            uiDrawTextCentered(a.ren, a.fonts.small,
+                               "SD2Vita: папка uma0:/music",
+                               SCR_W / 2, 256, UI_DIM);
             return;
         }
 
