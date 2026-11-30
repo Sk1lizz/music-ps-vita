@@ -33,6 +33,20 @@ static std::mt19937& rng() {
     return r;
 }
 
+// ------------------------------------------------------------------ logging
+
+// All SDL_Log output also lands in <pref>/log.txt so diagnostics can be
+// read on the device itself (VitaShell opens it as a text file).
+static FILE* g_logFile = nullptr;
+
+static void logToFile(void*, int, SDL_LogPriority, const char* message) {
+    if (g_logFile) {
+        std::fprintf(g_logFile, "%s\n", message);
+        std::fflush(g_logFile);
+    }
+    std::fprintf(stderr, "%s\n", message);
+}
+
 // -------------------------------------------------------------- dir utils
 
 static bool dirExists(const std::string& p) {
@@ -137,7 +151,9 @@ void App::playAt(int idx) {
     }
     loadCoverForCurrent();
     ++trackEpoch; // invalidate cached row textures (current-track highlight)
-    player.load(currentPath);
+    bool ok = player.load(currentPath);
+    SDL_Log("playAt %d/%d: %s -> %s", queuePos, (int)queue.size(),
+            currentPath.c_str(), ok ? "ok" : "LOAD FAILED");
 }
 
 void App::nextTrack() {
@@ -608,7 +624,6 @@ static bool initApp(App& a, int argc, char** argv) {
     if (sceAppMgrAcquireBgmPort() >= 0) g_bgmHeld = true;
     else SDL_Log("Warning: failed to acquire the BGM port");
 #endif
-
     Uint32 winFlags = SDL_WINDOW_SHOWN;
 #ifndef __VITA__
     winFlags |= SDL_WINDOW_RESIZABLE;
@@ -659,6 +674,11 @@ static bool initApp(App& a, int argc, char** argv) {
     ensureDir(pref + "covers");
     a.playlists.init(pref + "playlists");
 
+    // diagnostics log (visible on the device via VitaShell)
+    g_logFile = std::fopen((pref + "log.txt").c_str(), "ab");
+    SDL_LogSetOutputFunction(logToFile, nullptr);
+    SDL_Log("===== VitaMusic %s =====", "0.2.6");
+
     // scan root
     if (argc > 1) a.scanRoot = argv[1];
 #ifdef __VITA__
@@ -690,12 +710,32 @@ static void scanLibrary(App& a) {
     a.screen = ScreenId::Scan;
     a.scanFiles = 0;
     a.scanTracks = 0;
-    a.library.scan(a.scanRoot, a.prefDir() + "covers", [&](int f, int t) {
+
+    std::vector<std::string> roots;
+#ifdef __VITA__
+    // Scan every partition that has a music folder (ux0: memory card,
+    // uma0:/imc0: SD2Vita/internal, grw0: app storage).
+    static const char* candidates[] = {"ux0:/music", "uma0:/music",
+                                       "imc0:/music", "grw0:/music"};
+    for (const char* c : candidates)
+        if (dirExists(c)) roots.push_back(c);
+    if (roots.empty() && dirExists("ux0:")) roots.push_back("ux0:");
+#else
+    roots.push_back(a.scanRoot);
+#endif
+
+    for (const std::string& r : roots)
+        SDL_Log("scan root: %s", r.c_str());
+
+    a.library.scan(roots, a.prefDir() + "covers", [&](int f, int t) {
         a.scanFiles = f;
         a.scanTracks = t;
         renderScanFrame(a);
     });
     a.scanDone = true;
+    SDL_Log("scan done: %d files, %d tracks, %d artists, %d albums",
+            a.scanFiles, (int)a.library.tracks.size(),
+            (int)a.library.artists.size(), (int)a.library.albums.size());
 }
 
 // ------------------------------------------------------------------ render
@@ -743,6 +783,11 @@ static void shutdownApp(App& a) {
         g_bgmHeld = false;
     }
 #endif
+    SDL_Log("shutdown");
+    if (g_logFile) {
+        std::fclose(g_logFile);
+        g_logFile = nullptr;
+    }
     a.thumbs.clear();
     if (a.coverMem) SDL_DestroyTexture(a.coverMem);
     a.player.shutdown();
